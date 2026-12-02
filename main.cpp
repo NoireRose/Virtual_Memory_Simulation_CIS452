@@ -3,57 +3,109 @@
 #include <sys/ptrace.h>
 #include <sys/wait.h>
 #include <sys/errno.h>
-#include <linux/ptrace.h>
+#include <sys/user.h>
+#include <signal.h>
+#include <string>
 
 int main(int argc, char* argv[]) {
+    std::string policy = "fifo";
+    bool verbose = false;
+    int program_index = 1;
+
+    while (program_index < argc) {
+        std::string arg = argv[program_index];
+
+        if (arg == "-p") {
+            if (program_index + 1 >= argc) {
+                std::cerr << "Missing page replacement policy." << std::endl;
+                return 1;
+            }
+
+            policy = argv[++program_index];
+
+            if (policy != "fifo" && policy != "lru" &&
+                policy != "clock" && policy != "lfu") {
+                std::cerr << "Invalid page replacement policy." << std::endl;
+                return 1;
+            }
+        }
+        else if (arg == "-v") {
+            verbose = true;
+        }
+        else {
+            break;
+        }
+
+        program_index++;
+    }
+
+    if (program_index >= argc) {
+        std::cerr << "Missing executable name." << std::endl;
+        return 1;
+    }
+//orignial continue
     pid_t ch_pid = fork();
+
     if (ch_pid == 0) {
         // Tell parent to trace this process
         ptrace(static_cast<__ptrace_request>(PTRACE_TRACEME), getpid(), nullptr, nullptr);
         raise(SIGSTOP); // stop myself so the parent can start tracing
-        char *args[] = {(char *) "ls", (char *) "-l", nullptr};
-        execvp(args[0], args);
+	execvp(argv[program_index], &argv[program_index]);    
     } else {
-        ptrace_syscall_info sc_info;
+        struct user_regs_struct regs;
+        unsigned long long mem_addr;
+        unsigned long long page_num;
+        unsigned long long previous_page = 0;
+        long page_size = sysconf(_SC_PAGESIZE);
+        unsigned long long ref_count = 0;
+        int status;
+        bool first_page = true;
+
         // Wait for the child to stop before starting to trace its system calls
-        wait(nullptr);
-        perror("After first wait in parent");
-        ptrace((__ptrace_request) PTRACE_SETOPTIONS, ch_pid, nullptr, PTRACE_O_TRACESYSGOOD);
-        perror("After PTRACE_SETOPTIONS");
-        // Start tracing at the (first) system call of the child process
-        ptrace((__ptrace_request) PTRACE_SYSCALL, ch_pid, nullptr, nullptr);
-        perror("After PTRACE_SYSCALL");
+        waitpid(ch_pid, &status, 0);
+
+        ptrace(static_cast<__ptrace_request>(PTRACE_SETOPTIONS), ch_pid, nullptr, (void*)PTRACE_O_TRACEEXEC);
+
+        ptrace(static_cast<__ptrace_request>(PTRACE_CONT), ch_pid, nullptr, nullptr);
+        waitpid(ch_pid, &status, 0);
+
+        // Start tracing to the next instruction of the child process
         while(true) {
-            pid_t who = wait(nullptr);
-            if (errno)
-                perror("After parent wait in loop");
-            if (who == -1 || errno) break;
-            // Get information about the current system call
-            ptrace((__ptrace_request) PTRACE_GET_SYSCALL_INFO, ch_pid, sizeof(sc_info), &sc_info);
-            if (errno)
-                perror("After GET_SYSCALL_INFO");
-            switch(sc_info.op) {
-                case PTRACE_SYSCALL_INFO_ENTRY:
-                    // This point is reached when the child is about to start a system call
-                    std::printf("System call ID:%lld ", sc_info.entry.nr);
-                    break;
-                case PTRACE_SYSCALL_INFO_EXIT:
-                    // This point is reached when the child has completed the system call
-                    if (!sc_info.exit.is_error)
-                        std::printf("==> %llx\n", sc_info.exit.rval);
-                    else
-                        std::printf("==> ERROR\n");
-                    break;
-                case PTRACE_SYSCALL_INFO_NONE:
-                    std::printf("None of options???\n");
-                    break;
-                default:
-                    std::printf("Unknown action ?????\n");
+            if (!WIFSTOPPED(status) || WSTOPSIG(status) != SIGTRAP)
+                break;
+
+            // Get information about the current instruction
+            if (ptrace(static_cast<__ptrace_request>(PTRACE_GETREGS), ch_pid, nullptr, &regs) == -1)
+                break;
+
+            mem_addr = regs.rip;
+            page_num = mem_addr / page_size;
+            ref_count++;
+
+            if (verbose || first_page || page_num != previous_page) {
+                std::cout << "[" << ref_count << "] At: "
+                          << std::hex << mem_addr;
+
+                if (first_page || page_num != previous_page)
+                    std::cout << " Page: " << page_num;
+
+                std::cout << std::dec << std::endl;
             }
-            // Continue tracing to the next system call of the child process
-            ptrace((__ptrace_request) PTRACE_SYSCALL, ch_pid, nullptr, nullptr);
+
+            previous_page = page_num;
+            first_page = false;
+
+            // Continue tracing to the next instruction of the child process
+            if (ptrace(static_cast<__ptrace_request>(PTRACE_SINGLESTEP), ch_pid, nullptr, nullptr) == -1)
+                break;
+
+            pid_t who = waitpid(ch_pid, &status, 0);
+
+            if (who == -1 || WIFEXITED(status) || WIFSIGNALED(status))
+                break;
         }
         std::cout << "From Parent" << std::endl;
     }
+
     return 0;
 }
