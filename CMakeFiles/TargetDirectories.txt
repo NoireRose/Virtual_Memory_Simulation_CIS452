@@ -1,0 +1,4 @@
+/home/malachi/cis-452/Virtual_Memory_Simulation_CIS452/CMakeFiles/vmtrace.dir
+/home/malachi/cis-452/Virtual_Memory_Simulation_CIS452/CMakeFiles/short-loop.dir
+/home/malachi/cis-452/Virtual_Memory_Simulation_CIS452/CMakeFiles/edit_cache.dir
+/home/malachi/cis-452/Virtual_Memory_Simulation_CIS452/CMakeFiles/rebuild_cache.dir
